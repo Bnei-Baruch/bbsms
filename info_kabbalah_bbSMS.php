@@ -69,18 +69,6 @@ class info_kabbalah_bbSMS extends CRM_SMS_Provider
      */
     protected $_sessionID = NULL;
 
-    /**
-     * Curl handle resource id
-     *
-     */
-    protected $_ch;
-
-    /**
-     * Temporary file resource id
-     * @var    resource
-     */
-    protected $_fp;
-
     protected $_messageType = array(
         'SMS_TEXT',
     );
@@ -129,26 +117,8 @@ class info_kabbalah_bbSMS extends CRM_SMS_Provider
     function __construct($provider = array(), $skipAuth = FALSE)
     {
         // initialize vars
-        $this->_apiType = CRM_Utils_Array::value('api_type', $provider, 'http');
+        $this->_apiType = $provider['api_type'] ?? 'http';
         $this->_providerInfo = $provider;
-
-        /**
-         * Reuse the curl handle
-         */
-        $this->_ch = curl_init();
-        if (!$this->_ch || !is_resource($this->_ch)) {
-            return PEAR::raiseError('Cannot initialise a new curl handle.');
-        }
-
-        curl_setopt($this->_ch, CURLOPT_TIMEOUT, 20);
-        curl_setopt($this->_ch, CURLOPT_VERBOSE, 1);
-        curl_setopt($this->_ch, CURLOPT_FAILONERROR, 1);
-        if (ini_get('open_basedir') == '' && ini_get('safe_mode') == 'Off') {
-            curl_setopt($this->_ch, CURLOPT_FOLLOWLOCATION, 1);
-        }
-        curl_setopt($this->_ch, CURLOPT_COOKIEJAR, "/dev/null");
-        curl_setopt($this->_ch, CURLOPT_SSL_VERIFYHOST, 2);
-        curl_setopt($this->_ch, CURLOPT_USERAGENT, 'CiviCRM - http://civicrm.org/');
     }
 
     /**
@@ -161,7 +131,7 @@ class info_kabbalah_bbSMS extends CRM_SMS_Provider
      */
     static function &singleton($providerParams = array(), $force = FALSE)
     {
-        $providerID = CRM_Utils_Array::value('provider_id', $providerParams);
+        $providerID = $providerParams['provider_id'] ?? NULL;
         $skipAuth = $providerID ? FALSE : TRUE;
         $cacheKey = (int)$providerID;
 
@@ -176,102 +146,111 @@ class info_kabbalah_bbSMS extends CRM_SMS_Provider
     }
 
     /**
-     * Send an SMS Message via the Clickatell API Server
+     * Send an SMS message via the Inforu gateway
      *
-     * @param $recipients
-     * @param $header
-     * @param $message
-     * @param null $jobID
-     * @param null $userID
-     * @internal param \the $array message with a to/from/text
+     * @param string $recipients
+     * @param array $header
+     * @param string $message
+     * @param int|null $jobID
+     * @param int|null $userID
      *
-     * @return mixed true on sucess or PEAR_Error object
-     * @access public
+     * @return bool
+     * @throws CRM_Core_Exception
+     *   When the gateway did not accept the message. CiviCRM ignores the return
+     *   value and counts the message as sent unless an exception is thrown.
      */
     function send($recipients, $header, $message, $jobID = NULL, $userID = NULL)
     {
-        CRM_Core_Error::debug_log_message("bbSMS: send to " . var_export($recipients, true));
+        $message_text = preg_replace("/\r|\n/", "", $message); // remove line breaks
+        $xml = '<Inforu>' . PHP_EOL;
+        $xml .= '  <User>' . PHP_EOL;
+        $xml .= '    <Username>' . $this->escape($this->_providerInfo['username'] ?? '') . '</Username>' . PHP_EOL;
+        $xml .= '    <Password>' . $this->escape($this->_providerInfo['password'] ?? '') . '</Password>' . PHP_EOL;
+        $xml .= '  </User>' . PHP_EOL;
+        $xml .= '  <Content Type="sms">' . PHP_EOL;
+        //TODO: max of 460 characters, is probably not multi-lingual
+        $xml .= '    <Message>' . $this->escape($message_text) . '</Message>' . PHP_EOL;
+        $xml .= '  </Content>' . PHP_EOL;
+        $xml .= '  <Recipients Type="sms">' . PHP_EOL;
+        $xml .= '    <PhoneNumber>' . $this->escape($recipients) . '</PhoneNumber>' . PHP_EOL;
+        $xml .= '  </Recipients>' . PHP_EOL;
+        $xml .= '  <Settings Type="sms">' . PHP_EOL;
+        $xml .= '    <Sender>' . $this->escape($this->_providerInfo['api_params']['sender'] ?? '') . '</Sender>' . PHP_EOL;
+        $xml .= '  </Settings>' . PHP_EOL;
+        $xml .= '</Inforu>' . PHP_EOL;
 
-        if ($this->_apiType == 'http') {
-            $url = $this->_providerInfo['api_url'];
-            $message_text = preg_replace( "/\r|\n/", "", $message); // remove line breaks
-            $xml = '';
-            $xml .= '<Inforu>' . PHP_EOL;
-            $xml .= '  <User>' . PHP_EOL;
-            $xml .= '    <Username>' . htmlspecialchars($this->_providerInfo['username']) . '</Username>' . PHP_EOL;
-            $xml .= '    <Password>' . htmlspecialchars($this->_providerInfo['password']) . '</Password>' . PHP_EOL;
-            $xml .= '  </User>' . PHP_EOL;
-            $xml .= '  <Content Type="sms">' . PHP_EOL;
-            //TODO: max of 460 characters, is probably not multi-lingual
-            $xml .= '    <Message>' . htmlspecialchars($message_text) . '</Message>' . PHP_EOL;
-            $xml .= '  </Content>' . PHP_EOL;
-            $xml .= '  <Recipients Type="sms">' . PHP_EOL;
-            $xml .= '    <PhoneNumber>' . htmlspecialchars($recipients) . '</PhoneNumber>' . PHP_EOL;
-            $xml .= '  </Recipients>' . PHP_EOL;
-            $xml .= '  <Settings Type="sms">' . PHP_EOL;
-            $xml .= '    <Sender>' . htmlspecialchars($this->_providerInfo['api_params']['sender']) . '</Sender>' . PHP_EOL;
-            $xml .= '  </Settings>' . PHP_EOL;
-            $xml .= '</Inforu>' . PHP_EOL;
-
-            $postData = urlencode($xml);
-            $response = $this->curl($url, $postData);
-            if ($response['error']) {
-                $errorMessage = $response['error'];
-                CRM_Core_Session::setStatus(ts($errorMessage), ts('Sending SMS Error'), 'error');
-                // TODO: Should add a failed activity instead.
-                CRM_Core_Error::debug_log_message($response . " - for phone: {$header['To']}");
-                return false;
-            } else {
-                $this->createActivity(0, $message, $header, $jobID, $userID);
-                return true;
-            }
+        try {
+            $this->checkResponse($this->post($xml));
+        } catch (CRM_Core_Exception $e) {
+            CRM_Core_Error::debug_log_message("bbSMS: not sent to $recipients: " . $e->getMessage());
+            throw $e;
         }
+
+        $this->createActivity(0, $message, $header, $jobID, $userID);
+        return TRUE;
     }
 
     /**
-     * Perform curl stuff
-     *
-     * @param   string  URL to call
-     * @param   string  HTTP Post Data
-     *
-     * @return  mixed   HTTP response body or PEAR Error Object
-     * @access    private
+     * Escape a value for use in the request XML
      */
-    function curl($url, $postData)
+    protected function escape($value)
     {
-        curl_setopt($this->_ch, CURLOPT_URL, $url . $postData);
-        curl_setopt($this->_ch, CURLOPT_SSL_VERIFYHOST, Civi::settings()->get('verifySSL') ? 2 : 0);
-        curl_setopt($this->_ch, CURLOPT_SSL_VERIFYPEER, Civi::settings()->get('verifySSL'));
-        // return the result on success, FALSE on failure
-        curl_setopt($this->_ch, CURLOPT_RETURNTRANSFER, 1);
-        curl_setopt($this->_ch, CURLOPT_TIMEOUT, 36000);
+        return htmlspecialchars((string) $value, ENT_QUOTES | ENT_XML1 | ENT_SUBSTITUTE, 'UTF-8');
+    }
 
-        // Send the data out over the wire
-        $response = curl_exec($this->_ch);
+    /**
+     * POST the request XML to the gateway
+     *
+     * @param string $xml
+     *
+     * @return string HTTP response body
+     * @throws CRM_Core_Exception
+     */
+    protected function post($xml)
+    {
+        // Providers are configured as http://.../SendMessageXml.ashx?InforuXML=
+        // The gateway no longer answers on http, and the XML goes in the body,
+        // which keeps the password out of URLs and access logs.
+        $url = strtok((string) ($this->_providerInfo['api_url'] ?? ''), '?');
+        $url = preg_replace('#^http://#i', 'https://', (string) $url);
 
-        if (!$response) {
-            $errorMessage = 'Error: "' . curl_error($this->_ch) . '" - Code: ' . curl_errno($this->_ch);
-            CRM_Core_Session::setStatus(ts($errorMessage), ts('API Error'), 'error');
-            CRM_Core_Error::debug_log_message("bbSMS: curl error " . $errorMessage);
-
-            $response = array();
-            $response['error'] = $errorMessage;
-            return $response;
+        $ch = curl_init();
+        curl_setopt_array($ch, array(
+            CURLOPT_URL => $url,
+            CURLOPT_POST => TRUE,
+            CURLOPT_POSTFIELDS => http_build_query(array('InforuXML' => $xml)),
+            CURLOPT_RETURNTRANSFER => TRUE,
+            CURLOPT_FAILONERROR => TRUE,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_TIMEOUT => 30,
+            CURLOPT_USERAGENT => 'CiviCRM - http://civicrm.org/',
+        ));
+        $response = curl_exec($ch);
+        if ($response === FALSE) {
+            throw new CRM_Core_Exception('SMS gateway error: ' . curl_error($ch) . ' (code ' . curl_errno($ch) . ')');
         }
+        return $response;
+    }
 
-        $xmlparser = xml_parser_create();
-        xml_parse_into_struct($xmlparser, $response, $values);
-        xml_parser_free($xmlparser);
-        $result = array();
-        for ($i = 0; $i < count($values); $i++) {
-            $v = $values[$i];
-            if ($v['tag'] == 'STATUS' && $v['type'] == 'complete') {
-                $result['status'] = $v['value'];
-            } elseif ($v['tag'] == 'DESCRIPTION' && $v['type'] == 'complete') {
-                $result['description'] = $v['value'];
-            }
+    /**
+     * Make sure the gateway accepted the message
+     *
+     * @param string $response
+     *   <Result><Status>1</Status><Description>...</Description>...</Result>
+     *
+     * @throws CRM_Core_Exception
+     */
+    protected function checkResponse($response)
+    {
+        $result = simplexml_load_string($response, 'SimpleXMLElement', LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        if ($result === FALSE || !isset($result->Status)) {
+            throw new CRM_Core_Exception('SMS gateway returned an unexpected response');
         }
-        return $result;
+        $status = trim((string) $result->Status);
+        if ($status !== '1') {
+            $reason = $this->_messageStatus[$status] ?? trim((string) $result->Description);
+            throw new CRM_Core_Exception("SMS gateway refused the message: $reason (status $status)");
+        }
     }
 
     /**

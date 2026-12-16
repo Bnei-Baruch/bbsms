@@ -2,14 +2,14 @@
 <extension key="info.kabbalah.bbSMS" type="module">
   <file>bbsms</file>
   <name>BB SMS Delivery Gateway</name>
-  <description>Delivers SMS via http://sms2a.ip-com.co.il</description>
+  <description>Delivers SMS via the Inforu gateway (https://uapi.inforu.co.il)</description>
   <license>AGPL-3.0</license>
   <maintainer>
     <author>Gregory Shilin</author>
     <email>gshilin@gmail.com</email>
   </maintainer>
-  <releaseDate>2018-12-02</releaseDate>
-  <version>2.0.1</version>
+  <releaseDate>2026-12-16</releaseDate>
+  <version>2.0.2</version>
   <civix>
     <namespace>CRM/BBSMS</namespace>
     <format>24.09.1</format>
